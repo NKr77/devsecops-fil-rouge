@@ -12,8 +12,13 @@ permissions:
 
 # Règle 3 : plus aucun secret au niveau global, plus d'étape Debug qui affiche les variables
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   secrets:
+    name: Secrets (gitleaks)
     runs-on: ubuntu-24.04
     steps:
       # Règle 5 : action épinglée par SHA complet, version en commentaire
@@ -29,6 +34,7 @@ jobs:
           git -v --redact /repo
 
   sast:
+    name: SAST (Semgrep)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,6 +48,7 @@ jobs:
           --severity ERROR --error /src/app
 
   sca:
+    name: SCA (Trivy)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,6 +61,7 @@ jobs:
           fs --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 /src/app
 
   tests:
+    name: Tests
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
