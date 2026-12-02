@@ -1,0 +1,1 @@
+PAYMENT_API_KEY = "pay_9e4b2c7a1f3d8e6b0a5c2f9d7e1b4a8c"
