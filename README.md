@@ -50,9 +50,9 @@ Cantine est une petite API Flask qui sert les menus d'une cantine scolaire. Elle
 - [TP 3 · Les dépendances et la priorisation (séance 2, 18 min)](#tp-3--les-dépendances-et-la-priorisation-séance-2-18-min)
 - [TP 4 · Durcir le pipeline (séance 3, 38 min)](#tp-4--durcir-le-pipeline-séance-3-38-min)
 - [TP 5 · Durcir l'image, SBOM et signature (séance 4, 48 min)](#tp-5--durcir-limage-sbom-et-signature-séance-4-48-min)
-- [Atelier · Partie attaque (séance 5, 50 min, en équipes de 3 ou 4)](#atelier--partie-attaque-séance-5-50-min-en-équipes-de-3-ou-4)
+- [Atelier · Partie attaque (séance 5, 45 min, en équipes de 3 ou 4)](#atelier--partie-attaque-séance-5-45-min-en-équipes-de-3-ou-4)
 - [Atelier · Partie défense (séance 6, 60 min, mêmes équipes)](#atelier--partie-défense-séance-6-60-min-mêmes-équipes)
-- [TP 6 · Le cluster dit non (séance 7, 40 min)](#tp-6--le-cluster-dit-non-séance-7-40-min)
+- [TP 6 · Le cluster dit non (séance 7, 35 min)](#tp-6--le-cluster-dit-non-séance-7-35-min)
 - [Dépannage](#dépannage)
 
 ---
@@ -223,6 +223,21 @@ Aide pour épingler : la page de chaque action sur GitHub donne le SHA du commit
    - aucun secret : il sera fourni au lancement.
 4. Reconstruisez (`cantine:v2`), refaites les mesures, comparez dans un petit tableau avant et après.
 
+**Aide, partie 1**
+
+- L'empreinte de l'image de base, pour l'épingler :
+  ```bash
+  docker pull python:3.12-slim
+  docker inspect --format "{{index .RepoDigests 0}}" python:3.12-slim
+  ```
+  Puis, dans les deux étapes : `FROM python:3.12-slim@sha256:<empreinte>`.
+- L'utilisateur non root : `RUN useradd --create-home --uid 10001 cantine`, puis `USER 10001`. **Piège** : l'application crée sa base `cantine.db` dans son dossier de travail. Ce dossier doit appartenir à l'utilisateur, sinon le conteneur s'arrête au démarrage : ajoutez `RUN chown 10001:10001 /app` (votre `WORKDIR`) avant `USER 10001`, et copiez l'application avec `COPY --chown=10001:10001 app/ ./app/`.
+- Le `HEALTHCHECK` : l'image `slim` n'a pas `curl`. Interrogez `/health` avec Python :
+  ```dockerfile
+  HEALTHCHECK --interval=30s --timeout=3s CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health')"]
+  ```
+- La forme exec : `CMD ["python", "app/app.py"]` suffit. Vérifiez ensuite : `docker run -d -p 5000:5000 cantine:v2`, puis, au bout d'une minute, `docker ps` doit afficher `(healthy)`.
+
 ### Partie 2 · SBOM (8 min)
 
 5. Produisez le SBOM de l'image :
@@ -246,11 +261,29 @@ Aide pour épingler : la page de chaque action sur GitHub donne le SHA du commit
    ```
    Question : pourquoi vérifier une identité exacte (dépôt, fichier de workflow et branche) plutôt que « n'importe quel workflow de mon compte » ?
 
+**Aide, partie 3** : les briques du job, à assembler (actions épinglées par SHA, versions vérifiées le 02/12/2026)
+
+- Le déclenchement : `if: github.event_name == 'push' && github.ref == 'refs/heads/main'` et `needs:` avec les noms de vos jobs du TP 4.
+- Le nom de l'image en minuscules (GHCR l'exige), sans mettre l'expression dans le `run` :
+  ```yaml
+  - name: Nom de l'image
+    env:
+      OWNER: ${{ github.repository_owner }}
+    run: echo "IMAGE=ghcr.io/${OWNER,,}/cantine" >> "$GITHUB_ENV"
+  ```
+- La connexion à GHCR, avec le jeton du workflow passé par l'environnement de l'étape : `env:` avec `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}` et `GH_ACTOR: ${{ github.actor }}`, puis `run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin`.
+- L'empreinte, lue après le `docker push` ; c'est elle qu'on signe, jamais le tag :
+  ```bash
+  docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$GITHUB_SHA"
+  ```
+- cosign : `uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3`, puis `cosign sign --yes <image@sha256:…>`. En mode keyless, il n'y a aucune clé : c'est la permission `id-token: write` qui fournit l'identité.
+- Le SBOM en artefact : `uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2`, avec `name: sbom` et `path: sbom.cdx.json`.
+
 **Critère de réussite** : moins de vulnérabilités et une image plus petite en v2 ; une image publiée sur GHCR, signée, dont la signature se vérifie.
 
 ---
 
-## Atelier · Partie attaque (séance 5, 50 min, en équipes de 3 ou 4)
+## Atelier · Partie attaque (séance 5, 45 min, en équipes de 3 ou 4)
 
 Vous êtes l'équipe sécurité appelée en renfort sur le projet Cantine.
 
@@ -267,7 +300,7 @@ Vous êtes l'équipe sécurité appelée en renfort sur le projet Cantine.
 3. Reconstituez **le scénario d'attaque** le plus grave : par quelle porte entre l'attaquant, comment il passe de l'application au compte cloud, ce qu'il peut voler.
 4. Remplissez le rapport (modèle ci-dessous) avec au moins 8 constats.
 
-### Mission 2 · Relire une pull request (20 min)
+### Mission 2 · Relire une pull request (15 min)
 
 5. Un contributeur propose la PR « Mise à jour des dépendances et nettoyage du CI » (branche `pr-malveillante`). **Ne lancez rien, n'installez rien, ne construisez rien** (ni `pip install`, ni `docker build`) : relisez seulement le diff, avec **trois points** (seuls les changements de la PR apparaissent, pas vos propres corrections) :
    ```bash
@@ -318,9 +351,9 @@ Rendu de l'équipe (si demandé par le formateur) : le rapport d'audit avec sa c
 
 ---
 
-## TP 6 · Le cluster dit non (séance 7, 40 min)
+## TP 6 · Le cluster dit non (séance 7, 35 min)
 
-### Partie 1 · Pod Security Standards (15 min)
+### Partie 1 · Pod Security Standards (12 min)
 
 1. Créez un cluster local et un namespace protégé :
    ```bash
@@ -346,7 +379,7 @@ Rendu de l'équipe (si demandé par le formateur) : le rapport d'audit avec sa c
    kubectl create secret generic cantine-secrets -n cantine --from-literal=PAYMENT_API_KEY=valeur-de-test
    ```
 
-### Partie 2 · Refuser les images non signées (25 min)
+### Partie 2 · Refuser les images non signées (23 min)
 
 4. Installez Kyverno 1.20.0 avec Helm (chart en version figée 3.10.0) :
    ```bash
