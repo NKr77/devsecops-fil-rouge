@@ -1,42 +1,79 @@
 name: CI
 
+# Règle 1 : pull_request (code du fork sans secrets, jeton en lecture seule), plus de pull_request_target
 on:
-  pull_request_target:
-    types: [opened, synchronize]
+  pull_request:
   push:
     branches: [main]
 
-permissions: write-all
+# Règle 2 : lecture seule par défaut ; aucun job n'a besoin d'écrire pour l'instant
+permissions:
+  contents: read
 
-env:
-  AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+# Règle 3 : plus aucun secret au niveau global, plus d'étape Debug qui affiche les variables
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  secrets:
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v3
+      # Règle 5 : action épinglée par SHA complet, version en commentaire
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0            # tout l'historique, sinon gitleaks ne voit que le dernier commit
+          persist-credentials: false
+      - name: gitleaks sur l'historique
+        run: >
+          docker run --rm -v "$PWD":/repo
+          -e GIT_CONFIG_PARAMETERS="'safe.directory=*'"
+          ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          git -v /repo
 
+  sast:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Semgrep (échoue sur les règles ERROR)
+        run: >
+          docker run --rm -v "$PWD":/src
+          semgrep/semgrep:1.185.0@sha256:67518c174185a2043fdbed16c70631b79209499b3671178e7194379b48295a0d
+          semgrep scan --config p/python --config p/flask
+          --severity ERROR --error /src/app
+
+  sca:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Trivy sur les dépendances
+        run: >
+          docker run --rm -v "$PWD":/src
+          aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+          fs --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 /src/app
+
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      # Règle 4 : la donnée de l'événement passe par une variable d'environnement, jamais ${{ }} dans le run
       - name: Annonce
-        run: echo "Build de la PR ${{ github.event.pull_request.title }}"
-
-      - uses: tj-actions/changed-files@v45
-
-      - name: Installer l'outil de lint
-        run: curl -sSL https://example.com/install-lint.sh | bash
-
-      - name: Debug
-        run: |
-          env
-          echo "$AWS_SECRET_ACCESS_KEY" | base64 | base64
-
+        env:
+          TITRE_PR: ${{ github.event.pull_request.title }}
+        run: echo "Build de la PR $TITRE_PR"
+      # Règle 6 : plus de curl | bash, plus de || true : un test en échec fait échouer le job
       - name: Tests
-        run: pip install -r app/requirements.txt && python -m pytest || true
-
-      - name: Build et push
+        env:
+          SECRET_KEY: valeur-de-test
+          PAYMENT_API_KEY: valeur-de-test
         run: |
-          docker build -t ${{ secrets.DOCKERHUB_USER }}/cantine:latest .
-          echo "${{ secrets.DOCKERHUB_TOKEN }}" | docker login -u ${{ secrets.DOCKERHUB_USER }} --password-stdin
-          docker push ${{ secrets.DOCKERHUB_USER }}/cantine:latest
+          pip install -r app/requirements.txt pytest
+          python -m pytest
+
+# Règle 7 : plus d'étape « Build et push », elle sera refaite proprement au TP 5
